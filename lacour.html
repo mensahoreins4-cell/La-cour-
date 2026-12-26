@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>La Cour</title>
+<style>
+:root{--fond:#f4f1ea;--carte:#fff;--texte:#1d1b2e;--indigo:#33308a;--sur:#fff;--ocre:#e09b2d;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--fond:#131220;--carte:#1f1d33;--texte:#eeecf8;--indigo:#a9a6f5;--sur:#131220;color-scheme:dark}}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--fond);color:var(--texte)}
+header{background:var(--indigo);color:var(--sur);padding:14px 16px;font-size:1.5rem;font-weight:800;border-bottom:6px solid var(--ocre)}
+main{max-width:540px;margin:auto;padding:14px}
+section,article{background:var(--carte);border-radius:10px;padding:14px;margin-bottom:14px}
+h2{margin:0 0 8px;font-size:1.1rem}
+input,textarea,select,button{font:inherit;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #8886;background:var(--carte);color:var(--texte)}
+input,textarea{width:100%;margin:4px 0}
+button{background:var(--indigo);color:var(--sur);border:0;margin:4px 4px 0 0;cursor:pointer}
+p{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+.ligne{border-top:1px solid #8884;padding-top:8px;margin-top:8px}
+#msg{color:var(--ocre);font-weight:700}
+</style>
+</head>
+<body>
+<header>La Cour</header>
+<main>
+<p id="msg" role="status"></p>
+<section id="connexion" hidden><h2>Connexion</h2>
+<form id="fAuth">
+<input id="email" type="email" placeholder="Adresse e-mail" required>
+<input id="mdp" type="password" placeholder="Mot de passe (6 caractères minimum)" minlength="6" required>
+<button value="entrer">Se connecter</button><button value="creer">Créer un compte</button>
+</form></section>
+<section id="activation" hidden><h2>Activer mon compte</h2>
+<form id="fCode">
+<input id="nom" placeholder="Nom et prénom" minlength="2" maxlength="60" required>
+<input id="code" placeholder="Code d'accès" required>
+<button>Activer</button>
+</form></section>
+<div id="app" hidden>
+<div id="gestion"></div>
+<section><form id="fPub"><textarea id="texte" rows="3" maxlength="2000" placeholder="Écrire une publication" required></textarea><button>Publier</button></form></section>
+<div id="fil"></div>
+</div>
+<button id="sortir" hidden>Se déconnecter</button>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db=supabase.createClient("https://edsrgfdyhaccvaascfhh.supabase.co","sb_publishable_sEagYp8DKYFVxUefq3lrSA_-vQPN-6s",{auth:{storageKey:"lacour"}});
+const $=id=>document.getElementById(id);
+let moi;
+const dire=t=>$("msg").textContent=t||"";
+function el(tag,texte,classe){const e=document.createElement(tag);e.textContent=texte||"";if(classe)e.className=classe;return e}
+async function faire(r){const{data,error}=await r;if(error){dire("Erreur : "+error.message);throw error}return data}
+function bouton(texte,action){const b=el("button",texte);b.type="button";b.onclick=async()=>{b.disabled=true;dire();try{await action()}finally{b.disabled=false}};return b}
+
+async function afficher(){
+  const{data:{session}}=await db.auth.getSession();
+  $("connexion").hidden=!!session;
+  $("sortir").hidden=!session;
+  $("activation").hidden=$("app").hidden=true;
+  if(!session)return;
+  moi=(await faire(db.from("profils").select().eq("id",session.user.id)))[0];
+  if(!moi){$("activation").hidden=false;return}
+  if(moi.bloque){dire("Ce compte est bloqué. Adressez-vous à l'administratrice.");return}
+  $("app").hidden=false;
+  await gestion();
+  const pubs=await faire(db.from("publications").select("*, profils!publications_auteur_id_fkey(nom), commentaires(*, profils!commentaires_auteur_id_fkey(nom))").order("cree_le",{ascending:false}).limit(50));
+  $("fil").replaceChildren(...pubs.map(carte));
+}
+
+function actions(zone,table,cle,x){
+  const chef=moi.role!=="eleve";
+  if(chef||x.auteur_id===moi.id)zone.append(bouton("Supprimer",async()=>{
+    await faire(db.from(table).delete().eq("id",x.id));await afficher();
+  }));
+  if(x.auteur_id!==moi.id){
+    const m=el("input");m.placeholder="Pourquoi signaler ?";m.maxLength=500;m.hidden=true;
+    zone.append(bouton("Signaler",async()=>{
+      if(m.hidden){m.hidden=false;return}
+      if(!m.value.trim()){dire("Écrivez le motif.");return}
+      await faire(db.from("signalements").insert({[cle]:x.id,motif:m.value.trim()}));
+      m.hidden=true;dire("Signalement envoyé.");
+    }),m);
+  }
+}
+
+function carte(p){
+  const a=el("article");
+  a.append(el("strong",p.profils?.nom),el("p",p.texte));
+  actions(a,"publications","publication_id",p);
+  for(const c of p.commentaires.sort((x,y)=>x.cree_le.localeCompare(y.cree_le))){
+    const d=el("div","","ligne");
+    d.append(el("strong",c.profils?.nom),el("p",c.texte));
+    actions(d,"commentaires","commentaire_id",c);a.append(d);
+  }
+  const i=el("input");i.placeholder="Commenter";i.maxLength=1000;
+  a.append(i,bouton("Envoyer",async()=>{
+    if(!i.value.trim())return;
+    await faire(db.from("commentaires").insert({publication_id:p.id,texte:i.value.trim()}));await afficher();
+  }));
+  return a;
+}
+
+async function gestion(){
+  $("gestion").replaceChildren();
+  if(moi.role==="eleve")return;
+  const s=el("section");s.append(el("h2","Signalements"));
+  const liste=await faire(db.from("signalements").select("*, publications(texte), commentaires(texte)").eq("traite",false));
+  if(!liste.length)s.append(el("p","Aucun signalement."));
+  for(const x of liste){
+    const d=el("div","","ligne");
+    d.append(el("p","Motif : "+x.motif),el("p","Contenu : "+(x.commentaires?.texte||x.publications?.texte||"supprimé")),
+      bouton("Supprimer le contenu",async()=>{
+        const com=x.commentaire_id;
+        await faire(db.from(com?"commentaires":"publications").delete().eq("id",com||x.publication_id));await afficher();
+      }),
+      bouton("Classer",async()=>{await faire(db.from("signalements").update({traite:true}).eq("id",x.id));await afficher()}));
+    s.append(d);
+  }
+  $("gestion").append(s);
+  if(moi.role!=="admin")return;
+  const c=el("section");c.append(el("h2","Codes et comptes"));
+  const choix=el("select");
+  for(const[v,t]of[["eleve","Élève"],["moderateur","Modérateur (adulte)"]]){const o=el("option",t);o.value=v;choix.append(o)}
+  const res=el("p");
+  c.append(choix,bouton("Créer un code",async()=>{
+    const n=await faire(db.from("codes_acces").insert({role:choix.value}).select().single());
+    res.textContent="Code à remettre à une seule personne : "+n.code;
+  }),res);
+  for(const u of await faire(db.from("profils").select().neq("id",moi.id).order("nom"))){
+    const d=el("div",u.nom+" ("+u.role+") ","ligne");
+    d.append(bouton(u.bloque?"Débloquer":"Bloquer",async()=>{await faire(db.from("profils").update({bloque:!u.bloque}).eq("id",u.id));await afficher()}));
+    c.append(d);
+  }
+  $("gestion").append(c);
+}
+
+$("fAuth").onsubmit=async e=>{
+  e.preventDefault();dire();
+  const id={email:$("email").value,password:$("mdp").value};
+  if(e.submitter.value==="creer"){
+    const r=await faire(db.auth.signUp(id));
+    if(!r.session){dire("Ouvrez l'e-mail de confirmation, puis connectez-vous ici.");return}
+  }else await faire(db.auth.signInWithPassword(id));
+  afficher();
+};
+$("fCode").onsubmit=async e=>{e.preventDefault();dire();await faire(db.rpc("rejoindre",{p_code:$("code").value,p_nom:$("nom").value}));afficher()};
+$("fPub").onsubmit=async e=>{e.preventDefault();dire();const t=$("texte").value.trim();if(!t)return;await faire(db.from("publications").insert({texte:t}));e.target.reset();afficher()};
+$("sortir").onclick=async()=>{await db.auth.signOut();dire();$("fil").replaceChildren();$("gestion").replaceChildren();afficher()};
+afficher();
+</script>
+</body>
+</html>
